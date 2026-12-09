@@ -68,6 +68,9 @@ extern "C" {
     CGKeyCode _keycode;
     CGEventFlags _flag, _lastFlag = 0, _privateFlag;
     CGEventTapProxy _proxy;
+
+    //defined in OpenKeyManager.m
+    extern void OpenKeyReEnableEventTap(void);
     
     Uint16 _newCharString[MAX_UNICODE_STRING];
     Uint16 _newCharSize;
@@ -151,6 +154,14 @@ extern "C" {
         if (IS_DOUBLE_CODE(vCodeTable)) { //VNI
             _syncKey.clear();
         }
+    }
+    
+    //keys and modifiers pressed while the event tap was off never reached the engine, so the word
+    //being typed is stale: drop it (and the VNI sync state) so no wrong characters get deleted.
+    //Called from OpenKeyManager.m when it turns a disabled tap back on.
+    void OpenKeyResetTypingSession() {
+        RequestNewSession();
+        _lastFlag = 0;
     }
     
     void queryFrontMostApp() {
@@ -599,6 +610,16 @@ extern "C" {
      * MAIN Callback.
      */
     CGEventRef OpenKeyCallback(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *refcon) {
+        //macOS turns the tap off if this callback misses its deadline (heavy system load)
+        //or after certain user input, and tells us through these two pseudo event types.
+        //Without re-enabling here, OpenKey silently stops converting until it is relaunched.
+        //They carry no key data, so never feed them to the engine: just pass them through.
+        if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+            OpenKeyReEnableEventTap();
+            OpenKeyResetTypingSession();
+            return event;
+        }
+
         //dont handle my event
         if (CGEventGetIntegerValueField(event, kCGEventSourceStateID) == CGEventSourceGetSourceStateID(myEventSource)) {
             return event;
