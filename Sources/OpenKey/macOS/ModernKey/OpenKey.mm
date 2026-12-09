@@ -156,6 +156,14 @@ extern "C" {
         }
     }
     
+    //keys and modifiers pressed while the event tap was off never reached the engine, so the word
+    //being typed is stale: drop it (and the VNI sync state) so no wrong characters get deleted.
+    //Called from OpenKeyManager.m when it turns a disabled tap back on.
+    void OpenKeyResetTypingSession() {
+        RequestNewSession();
+        _lastFlag = 0;
+    }
+    
     void queryFrontMostApp() {
         if ([[[NSWorkspace sharedWorkspace] frontmostApplication].bundleIdentifier compare:OPENKEY_BUNDLE] != 0) {
             _frontMostApp = [[NSWorkspace sharedWorkspace] frontmostApplication].bundleIdentifier;
@@ -605,11 +613,10 @@ extern "C" {
         //macOS turns the tap off if this callback misses its deadline (heavy system load)
         //or after certain user input, and tells us through these two pseudo event types.
         //Without re-enabling here, OpenKey silently stops converting until it is relaunched.
+        //They carry no key data, so never feed them to the engine: just pass them through.
         if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
             OpenKeyReEnableEventTap();
-            //key state seen before the tap was disabled is stale: begin a fresh typing session
-            startNewSession();
-            _lastFlag = 0;
+            OpenKeyResetTypingSession();
             return event;
         }
 

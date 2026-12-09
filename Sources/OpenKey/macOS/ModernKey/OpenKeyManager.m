@@ -17,6 +17,15 @@ extern CGEventRef OpenKeyCallback(CGEventTapProxy proxy,
 
 extern NSString* ConvertUtil(NSString* str);
 
+//defined in OpenKey.mm
+extern void OpenKeyResetTypingSession(void);
+
+//defined below, called from OpenKeyCallback in OpenKey.mm
+void OpenKeyReEnableEventTap(void);
+
+//how often the watchdog checks that macOS has not silently switched the tap off (seconds)
+static const CFTimeInterval kEventTapWatchdogInterval = 3.0;
+
 @interface OpenKeyManager ()
 
 @end
@@ -29,6 +38,26 @@ static BOOL _isInited = NO;
 static CFMachPortRef      eventTap;
 static CGEventMask        eventMask;
 static CFRunLoopSourceRef runLoopSource;
+static CFRunLoopTimerRef  watchdogTimer;
+
+// Safety net for a tap that macOS switched off without calling OpenKeyCallback with a
+// kCGEventTapDisabledBy* event. Only runs while the tap exists: stopEventTap invalidates
+// the timer first, so a deliberate stop (sleep, quit) is never undone.
+static void OpenKeyEventTapWatchdog(void) {
+    if (!_isInited || !eventTap) {
+        return;
+    }
+    if (!CFMachPortIsValid(eventTap)) { //port is dead, enabling it again would do nothing: rebuild
+        [OpenKeyManager stopEventTap];
+        [OpenKeyManager initEventTap];
+        OpenKeyResetTypingSession();
+        return;
+    }
+    if (!CGEventTapIsEnabled(eventTap)) {
+        OpenKeyReEnableEventTap();
+        OpenKeyResetTypingSession();
+    }
+}
 
 +(BOOL)isInited {
     return _isInited;
@@ -74,6 +103,15 @@ static CFRunLoopSourceRef runLoopSource;
     // Enable the event tap.
     CGEventTapEnable(eventTap, true);
     
+    // Watchdog on the main run loop (also fires while menus are open: common modes).
+    watchdogTimer = CFRunLoopTimerCreateWithHandler(kCFAllocatorDefault,
+                                                    CFAbsoluteTimeGetCurrent() + kEventTapWatchdogInterval,
+                                                    kEventTapWatchdogInterval, 0, 0,
+                                                    ^(CFRunLoopTimerRef timer) {
+        OpenKeyEventTapWatchdog();
+    });
+    CFRunLoopAddTimer(CFRunLoopGetMain(), watchdogTimer, kCFRunLoopCommonModes);
+    
     return YES;
 }
 
@@ -87,6 +125,12 @@ void OpenKeyReEnableEventTap(void) {
 
 +(BOOL)stopEventTap {
     if (_isInited) { //release all object
+        if (watchdogTimer) {
+            CFRunLoopTimerInvalidate(watchdogTimer);
+            CFRelease(watchdogTimer);
+            watchdogTimer = NULL;
+        }
+        
         CFRunLoopRemoveSource(CFRunLoopGetCurrent(), runLoopSource, kCFRunLoopCommonModes);
         CFRelease(runLoopSource);
         runLoopSource = nil;

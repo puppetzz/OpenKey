@@ -27,6 +27,7 @@ jobs:
 
     - name: Build OpenKey.app (Release, unsigned)
       run: |
+        set -o pipefail
         xcodebuild build \
           -project Sources/OpenKey/macOS/OpenKey.xcodeproj \
           -scheme OpenKey \
@@ -38,7 +39,21 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET=11.0 \
           CODE_SIGN_STYLE=Manual \
           DEVELOPMENT_TEAM="" \
-          PROVISIONING_PROFILE_SPECIFIER=""
+          PROVISIONING_PROFILE_SPECIFIER="" \
+          OTHER_CFLAGS='$(inherited) -Wall' | tee build.log
+
+    - name: Check compiler warnings
+      run: |
+        # Show every distinct warning, then fail on any in the files the event-tap fix touches
+        # (deprecated-API warnings that predate the fix are ignored).
+        echo "::group::All warnings"
+        grep -E "warning:" build.log | sort -u || true
+        echo "::endgroup::"
+        if grep -E "(OpenKey\.mm|OpenKeyManager\.m):[0-9]+:[0-9]+: warning:" build.log | grep -v "Wdeprecated-declarations" | sort -u | tee new-warnings.txt | grep -q .; then
+          echo "::error::New compiler warnings in OpenKey.mm / OpenKeyManager.m"
+          cat new-warnings.txt
+          exit 1
+        fi
 
     - name: Ad-hoc sign and zip
       run: |
